@@ -1,23 +1,57 @@
-# NF PARTY — browser voice & social game
+# Squad Voice: self-hosted (real WebRTC voice)
 
-## Included
-- Account registration/login and editable profile (display name, age, country, bio, avatar URL)
-- Public voice rooms with WebRTC audio, microphone mute, and an 8-person room cap
-- Community chat, moments feed, families, church communities, member ranking
-- Coin-based tag auction
-- Admin panel; the owner can promote/demote admins; admins can create tags and adjust coins
-- JSON persistence in `data.json`
+Claude-hosted pages block WebRTC, so live voice cannot run there. This folder is the same app,
+with a tiny server that replaces Claude's room / db / user services. No npm install needed.
 
-## Run locally
-1. Install Node.js 18 or newer.
-2. Extract this ZIP and open a terminal in the `nf-party` folder.
-3. Run `npm install`.
-4. Set secrets before starting:
-   - Linux/macOS: `OWNER_SECRET='your-long-owner-secret' SESSION_SECRET='another-long-secret' npm start`
-   - PowerShell: `$env:OWNER_SECRET='your-long-owner-secret'; $env:SESSION_SECRET='another-long-secret'; npm start`
-5. Open `http://localhost:3000` in a modern browser. Create the first account using the OWNER_SECRET as the Owner key.
+## Run on your computer
+    node server.js
+Open http://localhost:3000 (two tabs or two devices on the same Wi-Fi: use http://YOUR-PC-IP:3000
+only for testing; phones need HTTPS for the microphone, see below).
 
-For voice rooms to work for people outside your local network, deploy the Node server over HTTPS and configure a TURN server in `public/app.js` under `iceServers`. STUN-only connections may fail on some mobile networks or strict NATs. Browser microphone access requires HTTPS (except localhost).
+## Put it online (needed for phones)
+Mic access needs HTTPS. Easiest: deploy this folder to Render, Railway or Fly.io (Node app, start
+command `node server.js`). They give you an https:// link. Share it with friends.
 
-## Important production notes
-This is a runnable starter implementation, not a hosted service. The owner must deploy and operate the server. Before public launch, add rate limiting, moderation/report/block tools, stronger session storage, database backups, TURN credentials, and privacy/age-safety policies. Usernames are unique case-insensitively. Do not use real passwords elsewhere.
+## Settings (environment variables)
+- ADMIN_EMAIL   the email that gets the Admin panel (default: first person who logs in)
+- DATA_DIR      folder for data.json (coins, chats, VIP). Use a persistent disk or it resets on redeploy
+- TURN_URL, TURN_USER, TURN_PASS   TURN relay so strict networks can connect
+                (example TURN_URL=turn:your.server.com:3478)
+
+## What works / limits
+- Voice is peer-to-peer WebRTC (mesh). Best for about 2 to 6 people per room.
+- Login is name + email stored on the device. It does NOT verify the email (no password).
+  Anyone can type any email, so set ADMIN_EMAIL only if you accept that, or add real auth later.
+- Coins, charm and gifts are tracked by the server rules in server.js; payments are manual
+  (users request a Gold pack, admin approves). No payment gateway is connected.
+- Room chat and gift animations are live only (not saved). Private chats and wallets are saved in data.json.
+
+## v2 features
+- Ranking page (Home > Ranking): Popularity (Today / Yesterday / Celebrity / Annual), VIP, Room. Couple, BFF, Family are "coming soon".
+- Gift panel in the voice room: recipients, tabs, quantity, Send. 1 charm = 5 coins gifted.
+- Profile: picture, name, age, country (Me > tap your picture, or Edit profile).
+- Moments (post text), Follow / Following, Lucky Spin (free coins once a day).
+- Host controls: the first person in a room is host. Host can mute or remove players and change the room theme.
+- Games on the Home tab are placeholders.
+
+## v3
+- Charm icons are drawn as SVG (star, diamond, crowns, star-bursts) with the level number on each icon. Charm Levels page has Charm Levels and Active Levels tabs.
+- Charm icon shows in chat (room chat and Chats) but not on voice room seats.
+- Admin panel opens only from Me > Gold shop > Admin panel (admins only).
+- Gift animations: small gifts float up; big gifts (car, plane, rocket, crown, lion, diamond) play full-screen effects with a chime.
+- Gold return: after sending a gift you can get some gold back (up to 3x for Lottery gifts, less for others). It is random and mostly small.
+
+## v4
+- Rooms are saved on the server and never disappear when empty. Each room gets a unique 7-digit ID. Create with + > Create room (name, photo, 4/6/8 mic seats).
+- The owner can make admins (tap a person in the room > Make room admin). Owner and admins can rename the room, change its photo/seats/theme, mute people, move them off the mic and remove them. Only the owner can delete the room or manage admins.
+- Mic order: people join as audience and tap an empty seat to take the mic. Only seated people can speak or be heard.
+- Mic and Speaker are two separate buttons (🎤/🔇 and 🔊/🔇).
+- Follow a room from inside it. The room list has Popular, Recents, Following and Mine tabs plus search by name or ID.
+- Music (owner/admins): add YouTube links, Spotify links or upload a song file (up to 12 MB). Uploaded songs and YouTube stay in sync for everyone in the room. Spotify plays in each person's own player (full songs need a Spotify login).
+- Uploaded songs are stored in DATA_DIR/media. On free hosts the disk resets on redeploy, so use a persistent disk if you want to keep songs and rooms.
+
+## v5
+- New look: gradient home hero, floating tab bar, colourful cards, redesigned profile page, Me banner with stats.
+- Tap any avatar or name anywhere (chats, ranking, moments, discover, room chat, seats) to open that person's profile.
+- Gifting inside a voice room: floating gift button, a Gift button in the room bar, a gift button next to room chat, and Gift on every profile. The gift panel has an "All on mic" option and pre-selects the owner.
+- Fixed: older gift code was overriding the new gift panel and gift animations. Those now work.

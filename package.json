@@ -1,16 +1,1 @@
-{
-  "name": "nf-party",
-  "version": "1.0.0",
-  "private": true,
-  "description": "NF PARTY voice and social rooms",
-  "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js"
-  },
-  "dependencies": {
-    "bcryptjs": "^2.4.3",
-    "express": "^4.21.2",
-    "express-session": "^1.18.1",
-    "socket.io": "^4.8.1"
-  }
-}
+{ "name": "squad-voice", "version": "1.0.0", "private": true, "scripts": { "start": "node server.js" }, "engines": { "node": ">=18" } }

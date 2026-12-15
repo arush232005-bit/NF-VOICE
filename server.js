@@ -1,50 +1,207 @@
-const express=require('express'), http=require('http'), path=require('path'), fs=require('fs');
-const session=require('express-session'), bcrypt=require('bcryptjs');
-const {Server}=require('socket.io');
-const app=express(), server=http.createServer(app), io=new Server(server);
-const PORT=process.env.PORT||3000, OWNER_SECRET=process.env.OWNER_SECRET||'change-this-owner-secret';
-const DB=path.join(__dirname,'data.json');
-const blank={users:{},families:{},churches:{},moments:[],messages:[],tags:[],bids:[],rooms:{}};
-let db=fs.existsSync(DB)?JSON.parse(fs.readFileSync(DB)):blank;
-function save(){fs.writeFileSync(DB,JSON.stringify(db,null,2))}
-app.use(express.json({limit:'1mb'}));
-app.use(session({secret:process.env.SESSION_SECRET||'change-this-session-secret',resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:'lax'}}));
-app.use(express.static(path.join(__dirname,'public')));
-function user(req,res,next){const u=db.users[req.session.uid];if(!u)return res.status(401).json({error:'Sign in first'});req.user=u;next()}
-function admin(req,res,next){if(!['owner','admin'].includes(req.user.role))return res.status(403).json({error:'Admin only'});next()}
-function safe(u){return {id:u.id,name:u.name,age:u.age,country:u.country,bio:u.bio,avatar:u.avatar,role:u.role,coins:u.coins||0,familyId:u.familyId||null,createdAt:u.createdAt}}
-app.post('/api/register',async(req,res)=>{let {name,password,ownerKey}=req.body;if(!name||!password||password.length<6)return res.status(400).json({error:'Name and password (6+ characters) required'});let id=String(name).trim().toLowerCase();if(db.users[id])return res.status(409).json({error:'Name already used'});let role=ownerKey===OWNER_SECRET?'owner':'member';db.users[id]={id,name:String(name).trim().slice(0,24),password:await bcrypt.hash(password,10),age:'',country:'',bio:'',avatar:'',role,coins:100,createdAt:Date.now()};req.session.uid=id;save();res.json({user:safe(db.users[id])})});
-app.post('/api/login',async(req,res)=>{let {name,password}=req.body,u=db.users[String(name||'').trim().toLowerCase()];if(!u||!await bcrypt.compare(password||'',u.password))return res.status(401).json({error:'Wrong name or password'});req.session.uid=u.id;res.json({user:safe(u)})});
-app.post('/api/logout',(req,res)=>req.session.destroy(()=>res.json({ok:true})));
-app.get('/api/me',user,(req,res)=>res.json({user:safe(req.user)}));
-app.patch('/api/profile',user,(req,res)=>{for(let k of ['name','age','country','bio','avatar'])if(req.body[k]!==undefined)req.user[k]=String(req.body[k]).slice(0,k==='bio'?180: k==='name'?24:80);save();res.json({user:safe(req.user)})});
-app.get('/api/users',user,(req,res)=>res.json({users:Object.values(db.users).map(safe).sort((a,b)=>(b.coins||0)-(a.coins||0))}));
-app.post('/api/admin/role',user,admin,(req,res)=>{let target=db.users[String(req.body.userId||'').toLowerCase()];if(!target)return res.status(404).json({error:'User not found'});if(req.user.role!=='owner'||target.role==='owner')return res.status(403).json({error:'Only owner can change member/admin roles'});target.role=req.body.role==='admin'?'admin':'member';save();res.json({user:safe(target)})});
-app.post('/api/admin/coins',user,admin,(req,res)=>{let target=db.users[String(req.body.userId||'').toLowerCase()],amount=Math.max(-100000,Math.min(100000,Number(req.body.amount)||0));if(!target)return res.status(404).json({error:'User not found'});target.coins=Math.max(0,(target.coins||0)+amount);save();res.json({user:safe(target)})});
-app.post('/api/families',user,(req,res)=>{let name=String(req.body.name||'').trim().slice(0,30);if(!name)return res.status(400).json({error:'Family name required'});let id='f'+Date.now();db.families[id]={id,name,owner:req.user.id,members:[req.user.id]};req.user.familyId=id;save();res.json({family:db.families[id]})});
-app.post('/api/families/join',user,(req,res)=>{let f=db.families[req.body.id];if(!f)return res.status(404).json({error:'Family not found'});if(!f.members.includes(req.user.id))f.members.push(req.user.id);req.user.familyId=f.id;save();res.json({family:f})});
-app.get('/api/families',user,(req,res)=>res.json({families:Object.values(db.families)}));
-app.post('/api/churches',user,(req,res)=>{let name=String(req.body.name||'').trim().slice(0,40);if(!name)return res.status(400).json({error:'Church name required'});let id='ch'+Date.now();db.churches[id]={id,name,owner:req.user.id,members:[req.user.id]};save();res.json({church:db.churches[id]})});
-app.post('/api/churches/join',user,(req,res)=>{let c=db.churches[req.body.id];if(!c)return res.status(404).json({error:'Church not found'});if(!c.members.includes(req.user.id))c.members.push(req.user.id);save();res.json({church:c})});
-app.get('/api/churches',user,(req,res)=>res.json({churches:Object.values(db.churches)}));
-app.post('/api/moments',user,(req,res)=>{let body=String(req.body.text||'').trim().slice(0,240);if(!body)return res.status(400).json({error:'Write a moment'});let m={id:'m'+Date.now(),userId:req.user.id,text:body,at:Date.now()};db.moments.unshift(m);db.moments=db.moments.slice(0,200);save();io.emit('moment',m);res.json({moment:m})});
-app.get('/api/moments',user,(req,res)=>res.json({moments:db.moments}));
-app.get('/api/tags',user,(req,res)=>res.json({tags:db.tags,bids:db.bids.slice(-50)}));
-app.post('/api/tags',user,admin,(req,res)=>{let name=String(req.body.name||'').trim().slice(0,24);if(!name)return res.status(400).json({error:'Tag name required'});db.tags.push({id:'t'+Date.now(),name,startingBid:Math.max(1,Number(req.body.startingBid)||10),owner:null,active:true});save();res.json({tags:db.tags})});
-app.post('/api/bid',user,(req,res)=>{let tag=db.tags.find(t=>t.id===req.body.tagId&&t.active);let amount=Math.floor(Number(req.body.amount));if(!tag||!Number.isFinite(amount)||amount<=0)return res.status(400).json({error:'Invalid auction'});let highest=db.bids.filter(b=>b.tagId===tag.id).sort((a,b)=>b.amount-a.amount)[0];let minimum=highest?highest.amount+1:tag.startingBid;if(amount<minimum)return res.status(400).json({error:'Bid must be at least '+minimum});if(req.user.coins<amount)return res.status(400).json({error:'Not enough coins'});req.user.coins-=amount;let bid={id:'b'+Date.now(),tagId:tag.id,userId:req.user.id,amount,at:Date.now()};db.bids.push(bid);tag.owner=req.user.id;save();io.emit('auction',bid);res.json({bid,user:safe(req.user)})});
-io.use((socket,next)=>{let uid=socket.request.session?.uid;if(!uid||!db.users[uid])return next(new Error('Sign in first'));socket.userId=uid;next()});
-const wrap=require('express-session'); // share the HTTP session with Socket.IO
-const sessionMiddleware=app._router.stack.find(x=>x.name==='session').handle;
-io.engine.use(sessionMiddleware);
-io.on('connection',socket=>{
- const uid=socket.userId;
- socket.emit('chat:history',db.messages.slice(-60));
- socket.on('room:join',({room})=>{room=String(room||'').trim().slice(0,30);if(!room)return;let members=io.sockets.adapter.rooms.get('voice:'+room);if(members&&members.size>=8){socket.emit('room:error','Room is full (8 people maximum)');return}for(const r of socket.rooms)if(r.startsWith('voice:'))socket.leave(r);socket.join('voice:'+room);socket.data.voiceRoom=room;socket.to('voice:'+room).emit('peer:joined',{id:socket.id,user:safe(db.users[uid])});socket.emit('room:joined',{room,peers:[...(io.sockets.adapter.rooms.get('voice:'+room)||[])].filter(id=>id!==socket.id).map(id=>({id,user:safe(db.users[io.sockets.sockets.get(id)?.userId])}))});});
- socket.on('room:leave',()=>leave(socket));
- socket.on('webrtc:signal',({to,signal})=>{if(to&&signal)io.to(to).emit('webrtc:signal',{from:socket.id,signal})});
- socket.on('chat:send',({text})=>{text=String(text||'').trim().slice(0,500);if(!text)return;let m={id:'c'+Date.now()+Math.random(),userId:uid,name:db.users[uid].name,text,at:Date.now()};db.messages.push(m);db.messages=db.messages.slice(-300);save();io.emit('chat:message',m)});
- socket.on('disconnect',()=>leave(socket));
-});
-function leave(s){let r=s.data.voiceRoom;if(r){s.to('voice:'+r).emit('peer:left',{id:s.id});s.leave('voice:'+r);s.data.voiceRoom=null}}
-app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
-server.listen(PORT,()=>console.log(`NF PARTY running on http://localhost:${PORT}`));
+// Squad Voice self-host server. Zero dependencies: node server.js
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const PORT = process.env.PORT || 3000;
+const ADMIN = (process.env.ADMIN_EMAIL || '').toLowerCase();
+const FILE = path.join(process.env.DATA_DIR || __dirname, 'data.json');
+const MEDIA = path.join(process.env.DATA_DIR || __dirname, 'media');
+const MAX_UP = 12 * 1024 * 1024;
+let data = { users: {}, db: {} };
+try { data = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch (e) {}
+let dirty = false;
+setInterval(() => { if (dirty) { dirty = false; fs.writeFile(FILE, JSON.stringify(data), () => {}); } }, 2000);
+
+const clients = new Map(); // cid -> {res, uid, pres:{room:{}}, joined:Set, subs:Map}
+const rooms = new Map();   // room -> Set(cid)
+
+function send(c, m) { try { c.res.write('data: ' + JSON.stringify(m) + '\n\n'); } catch (e) {} }
+function peersOf(name) {
+  const r = rooms.get(name); if (!r) return [];
+  return [...r].map(cid => { const c = clients.get(cid); return c && { peer: cid, by: c.uid, presence: c.pres[name] || {} }; }).filter(Boolean);
+}
+function bcast(name, left) {
+  const r = rooms.get(name); if (!r) return;
+  const peers = peersOf(name);
+  r.forEach(cid => { const c = clients.get(cid); if (c) send(c, { t: 'peers', room: name, peers, left: left || [] }); });
+}
+function leaveRoom(cid, name) {
+  const c = clients.get(cid), r = rooms.get(name);
+  if (!r || !r.has(cid)) return;
+  r.delete(cid);
+  const left = [{ peer: cid, by: c ? c.uid : '', presence: {} }];
+  if (c) { c.joined.delete(name); delete c.pres[name]; }
+  if (r.size === 0) rooms.delete(name); else bcast(name, left);
+}
+function colSnap(col) {
+  const d = data.db[col] || {};
+  return Object.keys(d).map(id => ({ id, d: d[id] }));
+}
+function pushSubs(col, id) {
+  clients.forEach(c => c.subs.forEach((x, sid) => {
+    if (x.kind === 'col' && x.path === col) send(c, { t: 'snap', sid, kind: 'col', docs: colSnap(col) });
+    if (x.kind === 'doc' && x.path === col + '/' + id) { const v = (data.db[col] || {})[id]; send(c, { t: 'snap', sid, kind: 'doc', id, exists: !!v, d: v || null }); }
+  }));
+}
+function canWrite(col, id, u) {
+  if (col === 'players') return !!u.admin;
+  if (col === 'orders') return !!u.admin || id === u.uid;
+  if (['seen', 'ledger', 'wallet', 'outbox', 'profiles', 'follows', 'roomfollows'].includes(col)) return id === u.uid;
+  if (col === 'moments') return id.startsWith(u.uid + '_');
+  if (col === 'rooms') return true;
+  return false;
+}
+const OK = { ok: true };
+function api(b) {
+  if (b.op === 'login') {
+    const name = String(b.name || '').slice(0, 20) || 'Player', email = String(b.email || '').slice(0, 80);
+    if (!b.uid) return { error: 'bad_request' };
+    let u = data.users[b.uid];
+    if (!u) { u = data.users[b.uid] = { admin: Object.keys(data.users).length === 0 && !ADMIN }; }
+    u.name = name; u.email = email;
+    if (ADMIN && email.toLowerCase() === ADMIN) u.admin = true;
+    dirty = true;
+    return { admin: !!u.admin };
+  }
+  const u = data.users[b.uid], c = clients.get(b.cid);
+  if (!u || !c || c.uid !== b.uid) return { error: 'no_session' };
+  u.uid = b.uid;
+  switch (b.op) {
+    case 'join': {
+      const n = String(b.room || '').slice(0, 60); if (!n) return { error: 'bad_room' };
+      if (!rooms.has(n)) rooms.set(n, new Set());
+      rooms.get(n).add(b.cid); c.joined.add(n); bcast(n); return OK;
+    }
+    case 'leave': leaveRoom(b.cid, String(b.room)); return OK;
+    case 'emit': {
+      const r = rooms.get(b.room); if (!r || !r.has(b.cid)) return { error: 'not_in_room' };
+      const m = { t: 'moment', room: b.room, topic: String(b.topic || '').slice(0, 30), data: b.data, peer: b.cid, by: b.uid };
+      if (JSON.stringify(m).length > 6000) return { error: 'too_big' };
+      r.forEach(id => { const x = clients.get(id); if (x) send(x, m); });
+      return OK;
+    }
+    case 'presence': {
+      const r = rooms.get(b.room); if (!r || !r.has(b.cid)) return { error: 'not_in_room' };
+      const p = Object.assign({}, c.pres[b.room]);
+      Object.keys(b.patch || {}).forEach(k => { if (b.patch[k] === null) delete p[k]; else p[k] = b.patch[k]; });
+      if (JSON.stringify(p).length > 4096) return { error: 'too_big' };
+      c.pres[b.room] = p; bcast(b.room); return OK;
+    }
+    case 'sub': {
+      const sid = String(b.sid), kind = b.kind === 'doc' ? 'doc' : 'col', p = String(b.path || '');
+      c.subs.set(sid, { kind, path: p });
+      if (kind === 'col') send(c, { t: 'snap', sid, kind, docs: colSnap(p) });
+      else { const [col, id] = p.split('/'); const v = (data.db[col] || {})[id]; send(c, { t: 'snap', sid, kind, id, exists: !!v, d: v || null }); }
+      return OK;
+    }
+    case 'unsub': c.subs.delete(String(b.sid)); return OK;
+    case 'set': {
+      const col = String(b.path || ''), id = String(b.id || '');
+      if (col === 'rooms') {
+        const old = (data.db.rooms || {})[id], nd = b.data;
+        if (!old || !nd || typeof nd !== 'object' || nd.id !== old.id || nd.owner !== old.owner) return { error: 'forbidden' };
+        const staff = old.owner === u.uid || (old.admins && old.admins[u.uid]);
+        if (!staff) return { error: 'forbidden' };
+        if (old.owner !== u.uid && JSON.stringify(nd.admins || {}) !== JSON.stringify(old.admins || {})) return { error: 'forbidden' };
+      }
+      if (!col || !id || !canWrite(col, id, u)) return { error: 'forbidden' };
+      if (JSON.stringify(b.data).length > 256000) return { error: 'too_big' };
+      data.db[col] = data.db[col] || {};
+      if (b.data === null) delete data.db[col][id]; else data.db[col][id] = b.data;
+      dirty = true; pushSubs(col, id); return OK;
+    }
+    case 'newroom': {
+      const name = String(b.name || '').trim().slice(0, 24) || 'Room';
+      let id; do { id = String(1000000 + Math.floor(Math.random() * 9000000)); } while ((data.db.rooms || {})[id]);
+      const seats = [4, 6, 8].includes(b.seats) ? b.seats : 8;
+      const room = { id, name, owner: b.uid, admins: {}, pic: '', seats, theme: 0, created: Date.now(), music: { queue: [], idx: -1, playing: false, startedAt: 0, pos: 0 } };
+      (data.db.rooms = data.db.rooms || {})[id] = room; dirty = true; pushSubs('rooms', id);
+      return { room };
+    }
+    case 'delroom': {
+      const r = (data.db.rooms || {})[b.id];
+      if (!r || r.owner !== b.uid) return { error: 'forbidden' };
+      delete data.db.rooms[b.id]; dirty = true; pushSubs('rooms', b.id); return OK;
+    }
+    case 'get': { const v = (data.db[b.path] || {})[b.id]; return { exists: !!v, d: v || null }; }
+  }
+  return { error: 'bad_op' };
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+function file(res, name) {
+  fs.readFile(path.join(__dirname, name), (e, buf) => {
+    if (e) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(name)] || 'text/plain', 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+}
+const ICE = [];
+if (process.env.TURN_URL) ICE.push({ urls: process.env.TURN_URL.split(','), username: process.env.TURN_USER || '', credential: process.env.TURN_PASS || '' });
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/events') {
+    const cid = url.searchParams.get('cid'), uid = url.searchParams.get('uid');
+    if (!cid || !uid || !data.users[uid]) { res.writeHead(401); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write(': ok\n\n');
+    const c = { res, uid, pres: {}, joined: new Set(), subs: new Map() };
+    clients.set(cid, c);
+    const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch (e) {} }, 20000);
+    req.on('close', () => { clearInterval(hb); [...c.joined].forEach(n => leaveRoom(cid, n)); clients.delete(cid); });
+    return;
+  }
+  if (url.pathname === '/api' && req.method === 'POST') {
+    let body = '';
+    req.on('data', d => { body += d; if (body.length > 300000) req.destroy(); });
+    req.on('end', () => {
+      let out; try { out = api(JSON.parse(body)); } catch (e) { out = { error: 'bad_json' }; }
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(out));
+    });
+    return;
+  }
+  if (url.pathname === '/time') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ t: Date.now() })); }
+  if (url.pathname === '/upload' && req.method === 'POST') {
+    const uid = req.headers['x-uid'];
+    if (!uid || !data.users[uid]) { res.writeHead(401); return res.end('{"error":"auth"}'); }
+    const ct = String(req.headers['content-type'] || '').toLowerCase().split(';')[0];
+    const ext = ((String(url.searchParams.get('name') || '').match(/\.([a-z0-9]{2,5})$/i) || [])[1] || '').toLowerCase();
+    const okx = ['mp3', 'm4a', 'wav', 'ogg', 'aac', 'flac', 'webm', 'opus'];
+    const cmap = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/ogg': 'ogg', 'audio/aac': 'aac', 'audio/flac': 'flac', 'audio/webm': 'webm', 'audio/opus': 'opus' };
+    const e = okx.includes(ext) ? ext : cmap[ct];
+    if (!e) { res.writeHead(415); return res.end('{"error":"type"}'); }
+    const chunks = []; let size = 0, dead = false;
+    req.on('data', d => { size += d.length; if (size > MAX_UP) { dead = true; res.writeHead(413); res.end('{"error":"too_big"}'); req.destroy(); } else chunks.push(d); });
+    req.on('end', () => {
+      if (dead) return;
+      const f = crypto.randomBytes(8).toString('hex') + '.' + e;
+      try { fs.mkdirSync(MEDIA, { recursive: true }); } catch (x) {}
+      fs.writeFile(path.join(MEDIA, f), Buffer.concat(chunks), err => { res.writeHead(err ? 500 : 200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(err ? { error: 'io' } : { file: f })); });
+    });
+    return;
+  }
+  if (url.pathname.startsWith('/media/')) {
+    const f = url.pathname.slice(7);
+    if (!/^[a-f0-9]+\.(mp3|m4a|wav|ogg|aac|flac|webm|opus)$/.test(f)) { res.writeHead(404); return res.end(); }
+    const p = path.join(MEDIA, f);
+    fs.stat(p, (er, st) => {
+      if (er) { res.writeHead(404); return res.end(); }
+      const ct = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', aac: 'audio/aac', flac: 'audio/flac', webm: 'audio/webm', opus: 'audio/ogg' }[f.split('.').pop()];
+      const rg = req.headers.range && /bytes=(\d*)-(\d*)/.exec(req.headers.range);
+      if (rg) {
+        let s0 = rg[1] ? parseInt(rg[1], 10) : 0, en = rg[2] ? parseInt(rg[2], 10) : st.size - 1;
+        if (en >= st.size) en = st.size - 1;
+        if (isNaN(s0) || s0 > en) { res.writeHead(416); return res.end(); }
+        res.writeHead(206, { 'Content-Type': ct, 'Accept-Ranges': 'bytes', 'Content-Range': 'bytes ' + s0 + '-' + en + '/' + st.size, 'Content-Length': en - s0 + 1 });
+        fs.createReadStream(p, { start: s0, end: en }).pipe(res);
+      } else {
+        res.writeHead(200, { 'Content-Type': ct, 'Accept-Ranges': 'bytes', 'Content-Length': st.size });
+        fs.createReadStream(p).pipe(res);
+      }
+    });
+    return;
+  }
+  if (url.pathname === '/config.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end('window.ICE_EXTRA=' + JSON.stringify(ICE) + ';'); }
+  if (url.pathname === '/' || url.pathname === '/index.html') return file(res, 'index.html');
+  if (url.pathname === '/shim.js') return file(res, 'shim.js');
+  res.writeHead(404); res.end('not found');
+}).listen(PORT, () => console.log('Squad Voice running on http://localhost:' + PORT));
